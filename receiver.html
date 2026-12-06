@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screen Monitor</title>
+<style>
+body {
+  background:#141923;
+  color:white;
+  font-family:Arial,sans-serif;
+  text-align:center;
+  padding:18px;
+}
+input,button {
+  padding:13px;
+  margin:7px;
+  border-radius:8px;
+  border:0;
+  font-size:16px;
+}
+input {width:85%}
+button {background:#3478f6;color:white}
+video {
+  width:100%;
+  max-height:75vh;
+  background:black;
+  margin-top:15px;
+}
+#status {color:#9fc1ff;white-space:pre-line}
+</style>
+</head>
+<body>
+
+<h2>SCREEN MONITOR</h2>
+<p id="status">Memulai...</p>
+
+<div id="pairPanel">
+  <input id="roomCode" placeholder="Kode pairing dari HP ibu">
+  <br>
+  <button id="pair">SIMPAN PAIRING</button>
+</div>
+
+<button id="changePair" style="display:none">GANTI PAIRING</button>
+<video id="screen" autoplay playsinline controls></video>
+
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyCvS7meccCEP9HPRhbyo90Q7Rm-fUyoQWI",
+  authDomain: "screen-share-5b421.firebaseapp.com",
+  databaseURL: "https://screen-share-5b421-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "screen-share-5b421",
+  messagingSenderId: "323406679767",
+  appId: "1:323406679767:web:0ecff3deff2d06386bea92"
+};
+
+firebase.initializeApp(firebaseConfig);
+
+const auth = firebase.auth();
+const db = firebase.database();
+const statusText = document.getElementById("status");
+const video = document.getElementById("screen");
+const pairPanel = document.getElementById("pairPanel");
+const changePair = document.getElementById("changePair");
+
+let peer = null;
+let roomRef = null;
+let connecting = false;
+let candidateListener = null;
+
+function status(message) {
+  statusText.textContent = message;
+}
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function connectRoom(roomId) {
+  if (connecting) return;
+  connecting = true;
+
+  try {
+    status("Login viewer...");
+    const user = auth.currentUser ||
+      (await auth.signInAnonymously()).user;
+
+    roomRef = db.ref("rooms/" + roomId);
+
+    while (true) {
+      status("Menunggu ibu membuka sharing...");
+
+      try {
+        await roomRef.child("viewerUid").set(user.uid);
+
+        const snapshot = await roomRef.once("value");
+        const offer = snapshot.child("offer").val();
+
+        if (offer && offer.sdp) break;
+      } catch (error) {
+        console.log("Menunggu room:", error.message);
+      }
+
+      await wait(2500);
+    }
+
+    status("Menyiapkan koneksi...");
+
+    peer = new RTCPeerConnection({
+      iceServers: [
+        {urls:"stun:stun.l.google.com:19302"}
+      ]
+    });
+
+    peer.ontrack = event => {
+      video.srcObject = event.streams[0];
+      status("Layar ibu berhasil diterima");
+      video.play().catch(() => {});
+    };
+
+    peer.oniceconnectionstatechange = () => {
+      status("Status koneksi: " + peer.iceConnectionState);
+    };
+
+    peer.onicecandidate = event => {
+      if (event.candidate) {
+        roomRef.child("viewerCandidates").push({
+          sdpMid:event.candidate.sdpMid,
+          sdpMLineIndex:event.candidate.sdpMLineIndex,
+          sdp:event.candidate.candidate
+        });
+      }
+    };
+
+    const offerSnapshot = await roomRef.child("offer").once("value");
+    const offer = offerSnapshot.val();
+
+    candidateListener = snapshot => {
+      const c = snapshot.val();
+      if (!c || !peer) return;
+
+      peer.addIceCandidate(new RTCIceCandidate({
+        sdpMid:c.sdpMid,
+        sdpMLineIndex:c.sdpMLineIndex,
+        candidate:c.sdp
+      })).catch(console.error);
+    };
+
+    roomRef.child("hostCandidates")
+      .on("child_added", candidateListener);
+
+    await peer.setRemoteDescription(
+      new RTCSessionDescription({
+        type:"offer",
+        sdp:offer.sdp
+      })
+    );
+
+    const answer = await peer.createAnswer();
+    await peer.setLocalDescription(answer);
+
+    await roomRef.child("answer").set({
+      type:"answer",
+      sdp:answer.sdp
+    });
+
+    status("Terhubung. Menunggu video ibu...");
+  } catch (error) {
+    console.error(error);
+    status("Gagal: " + error.message);
+    connecting = false;
+  }
+}
+
+document.getElementById("pair").onclick = () => {
+  const code = document.getElementById("roomCode").value.trim();
+
+  if (!code) {
+    status("Masukkan kode pairing terlebih dahulu");
+    return;
+  }
+
+  localStorage.setItem("screenMonitorRoom", code);
+  pairPanel.style.display = "none";
+  changePair.style.display = "inline-block";
+  connectRoom(code);
+};
+
+changePair.onclick = () => {
+  localStorage.removeItem("screenMonitorRoom");
+  location.reload();
+};
+
+const savedRoom = localStorage.getItem("screenMonitorRoom");
+
+if (savedRoom) {
+  pairPanel.style.display = "none";
+  changePair.style.display = "inline-block";
+  connectRoom(savedRoom);
+} else {
+  status("Masukkan kode pairing dari HP ibu satu kali");
+}
+</script>
+</body>
+</html>
